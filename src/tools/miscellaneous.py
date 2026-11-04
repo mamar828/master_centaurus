@@ -48,3 +48,39 @@ def normalize_0_1(array: np.ndarray) -> np.ndarray:
     Normalizes a numpy array to the range [0, 1], ignoring NaN values.
     """
     return (array - np.nanmin(array)) / (np.nanmax(array) - np.nanmin(array))
+
+def format_uncertainty(value: float, uncertainty: float, significant_figures: int = 1) -> str:
+    """
+    Formats a value and its uncertainty in the form "value ± uncertainty" with a specified number of significant figures
+    for the uncertainty. The value is rounded to match the decimal place of the uncertainty.
+
+    Parameters
+    ----------
+    value : float
+        The central value.
+    uncertainty : float
+        The uncertainty associated with the value.
+    significant_figures : int, default=1
+        The number of significant figures to display for the uncertainty.
+
+    Returns
+    -------
+    str
+        A string representation of the value and its uncertainty using the "±" character.
+    """
+    if uncertainty == 0:
+        return f"{value} ± 0"
+
+    # Determine the order of magnitude of the uncertainty
+    order_of_magnitude = int(np.floor(np.log10(abs(uncertainty))))
+    # Round the uncertainty to the specified number of significant figures
+    rounded_uncertainty = round(uncertainty, -order_of_magnitude + (significant_figures - 1))
+    # Round the value to match the decimal place of the uncertainty
+    rounded_value = round(value, -order_of_magnitude + (significant_figures - 1))
+
+    if rounded_value % 1 == 0:
+        rounded_value = int(rounded_value)
+    if rounded_uncertainty % 1 == 0:
+        rounded_uncertainty = int(rounded_uncertainty)
+
+    return f"{rounded_value} ± {rounded_uncertainty}"
