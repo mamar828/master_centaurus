@@ -1,8 +1,6 @@
 import numpy as np
 import graphinglib as gl
-import pwlf
 from scipy.optimize import curve_fit
-from scipy.ndimage import gaussian_filter1d
 from copy import deepcopy
 from uncertainties import ufloat
 
@@ -160,7 +158,7 @@ def fit_vsf_piecewise(
     fit_bounds: tuple[float, float] = None,
     number_of_iterations: int = 1000,
     return_figure: bool = False,
-) -> ...:
+) -> np.ndarray | tuple[np.ndarray, gl.SmartFigure]:
     """
     Fits a velocity structure function (VSF) to the given data using a piecewise linear model. The function performs a
     Monte-Carlo estimation of the uncertainties on the fitted parameters.
@@ -173,10 +171,17 @@ def fit_vsf_piecewise(
 
     Returns
     -------
-    np.ndarray
-        A two-dimensional array containing the mean and standard deviation (uncertainty) of the fitted parameters. The
-        first axis corresponds to the parameters (i.e. breakpoint, y0, m1 and m2 from the `piecewise_linear` function)
-        and the second axis corresponds to the mean and standard deviation (uncertainty) of each parameter.
+    np.ndarray | tuple[np.ndarray, gl.SmartFigure]
+        If `return_figure` is False, returns a two-dimensional array containing the mean and standard deviation
+        (uncertainty) of the fitted parameters. The first axis corresponds to the parameters (i.e. breakpoint, y0, m1
+        and m2 from the `piecewise_linear` function) and the second axis corresponds to the mean and standard deviation
+        (uncertainty) of each parameter.
+        If `return_figure` is True, returns a tuple containing the fitted parameters and a log-log figure of the VSF
+        as a Scatter with the fitted piecewise linear model overlaid as a Curve.
+
+        .. warning::
+            The breakpoint and y0 parameters are the coordinates of the breakpoint in log-log space, which means that
+            the actual breakpoint and y0 values in linear space are given by 10**breakpoint and 10**y0 respectively.
     """
     m = (fit_bounds[0] < data[:, 0]) & (data[:, 0] < fit_bounds[1])  # generate the fit mask
 
@@ -189,11 +194,19 @@ def fit_vsf_piecewise(
             piecewise_linear,
             x_data,
             y_data_i,
-            p0=[0.7, 0.9, 0.9, 0.6],
+            p0=[0.7, 1.4, 0.9, 0.6],
             maxfev=int(1e6)
         )[0])
 
     mean_parameters = np.mean(parameters, axis=0)
+    # Do a final fit with the mean parameters as initial guess to get a more robust estimate of the parameters
+    mean_parameters = curve_fit(
+        piecewise_linear,
+        x_data,
+        np.log10(data[m, 1]),
+        p0=mean_parameters,
+        maxfev=int(1e9)
+    )[0]
     std_parameters = np.std(parameters, axis=0)
     stacked_parameters = np.column_stack([mean_parameters, std_parameters])
 
@@ -210,7 +223,7 @@ def fit_vsf_piecewise(
             errorbars_line_width=0.25,
         )
 
-        x_predict = np.linspace(x_data[0], x_data[-1])
+        x_predict = np.linspace(x_data[0], x_data[-1], num=1000)
         y_predict = piecewise_linear(x_predict, *mean_parameters)
         prediction_curve = gl.Curve(
             10**x_predict,

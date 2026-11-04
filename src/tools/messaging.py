@@ -27,15 +27,15 @@ def telegram_send_message(message: str):
     except Exception:
         print("No telegram bot configuration was available.")
 
-def printt(*values: object, sep: str = " ", end: str | None = "\n"):
+def printt(*values: object, sep: str = " ", end: str | None = "\n", flush: bool = False):
     """
     Prints the values to the console as well as on telegram, if a configuration is available.
     For a full list of arguments, please refer to the built-in print function documentation.
     """
-    print(*values, sep=sep, end=end)
+    print(*values, sep=sep, end=end, flush=flush)
     if _telegram_send:
         try:
-            asyncio_run(_telegram_send.send(messages=[" ".join(map(str, values))]))
+            asyncio_run(_telegram_send.send(messages=[sep.join(map(str, values))]))
         except Exception:
             print("No telegram bot configuration was available.")
 

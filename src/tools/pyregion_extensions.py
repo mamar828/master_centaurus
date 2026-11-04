@@ -3,7 +3,7 @@ import graphinglib as gl
 import astropy.units as u
 from astropy.coordinates import SkyCoord
 from astropy.wcs import WCS
-from astropy.io.fits.header import Header
+from astropy.io import fits
 from re import compile as re_compile
 
 
@@ -55,7 +55,7 @@ def read_ds9_segments(filename: str) -> tuple[list[np.ndarray], list[str]]:
     return segments, colors
 
 
-def project_segments_to_pixels(segments: list[np.ndarray], header: Header) -> list[np.ndarray]:
+def project_segments_to_pixels(segments: list[np.ndarray], header: fits.Header) -> list[np.ndarray]:
     """
     Project DS9 FK5 coordinates to zero-based image pixel coordinates.
 
@@ -65,7 +65,7 @@ def project_segments_to_pixels(segments: list[np.ndarray], header: Header) -> li
         A list of numpy arrays, where each array contains the coordinates of a segment in FK5 coordinates. Each array
         has shape (N, 2), where N is the number of vertices in the segment, and the two columns correspond to the RA and
         Dec coordinates of the vertices. This should be the first output of the `read_ds9_segments` function.
-    header : Header
+    header : fits.Header
         The header of the image to which the segments should be projected.
 
     Returns
