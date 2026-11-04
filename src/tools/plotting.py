@@ -2,6 +2,7 @@ import numpy as np
 import graphinglib as gl
 import cv2
 import pvextractor
+from typing import Literal
 from astropy.convolution import convolve, Gaussian2DKernel
 from astropy import units as u
 from astropy.wcs import WCS
@@ -321,6 +322,7 @@ def get_wcs_transformed_contours(
     source_wcs: WCS,
     target_wcs: WCS,
     levels: list[float],
+    bounds_policy: Literal["ignore", "clip", "remove"] = "clip",
     **polygon_kwargs
 ) -> list[gl.Polygon]:
     """
@@ -338,6 +340,11 @@ def get_wcs_transformed_contours(
         WCS object for the target coordinate system.
     levels : list[float]
         Contour levels to compute.
+    bounds_policy : Literal["ignore", "clip", "remove"], default="clip"
+        Policy for handling contours that fall outside the bounds of the target image:
+        - "ignore": Keep all contours, even if they fall outside the target image bounds.
+        - "clip": Clip contours to the target image bounds, and plot contours that are partially inside the bounds.
+        - "remove": Remove all contours that fall even partially outside the target image bounds.
     **polygon_kwargs
         Additional keyword arguments to pass to each Polygon constructor (e.g., edge_color, line_width).
 
@@ -352,6 +359,26 @@ def get_wcs_transformed_contours(
     cs = ax.contour(x_pix, y_pix, data, levels=levels)
     plt.close()
 
+    match bounds_policy:
+        case "ignore":  # Keep all contours
+            exclude_contour = lambda vertices: False
+        case "clip":  # Remove contours completely outside the bounds
+            exclude_contour = lambda vertices: any([
+                np.all(vertices[:, 0] < 0),
+                np.all(vertices[:, 0] >= target_wcs.array_shape[1]),
+                np.all(vertices[:, 1] < 0),
+                np.all(vertices[:, 1] >= target_wcs.array_shape[0]),
+            ])
+        case "remove":  # Remove contours that are even partially outside the bounds
+            exclude_contour = lambda vertices: any([
+                np.any(vertices[:, 0] < 0),
+                np.any(vertices[:, 0] >= target_wcs.array_shape[1]),
+                np.any(vertices[:, 1] < 0),
+                np.any(vertices[:, 1] >= target_wcs.array_shape[0]),
+            ])
+        case _:
+            raise ValueError(f"Invalid bounds_policy: {bounds_policy}. Must be one of 'ignore', 'clip', or 'remove'.")
+
     contour_polygons = []
     for level_segments in cs.allsegs:
         for vertices in level_segments:
@@ -365,6 +392,11 @@ def get_wcs_transformed_contours(
 
             # Create polygon from transformed vertices
             transformed_vertices = np.column_stack([target_x, target_y])
+
+            # Apply the bounds policy
+            if exclude_contour(transformed_vertices):
+                continue
+
             polygon = gl.Polygon(transformed_vertices, **polygon_kwargs)
             contour_polygons.append(polygon)
 
