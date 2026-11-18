@@ -1,6 +1,7 @@
 import numpy as np
 import graphinglib as gl
-from scipy.optimize import curve_fit
+import emcee
+from scipy.optimize import curve_fit, differential_evolution
 from copy import deepcopy
 from uncertainties import ufloat
 
@@ -156,59 +157,129 @@ def piecewise_linear(x: np.ndarray, breakpoint: float, y0: float, m1: float, m2:
 def fit_vsf_piecewise(
     data: np.ndarray,
     fit_bounds: tuple[float, float] = None,
-    number_of_iterations: int = 1000,
+    number_of_steps: int = 2000,
+    number_of_walkers: int = 32,
+    burn_in: int = 500,
+    symmetrize_uncertainties: bool = True,
+    uncertainty_sigma: float = 1.0,
+    random_seed: int = 0,
+    progress: bool = False,
     return_figure: bool = False,
 ) -> np.ndarray | tuple[np.ndarray, gl.SmartFigure]:
     """
-    Fits a velocity structure function (VSF) to the given data using a piecewise linear model. The function performs a
-    Monte-Carlo estimation of the uncertainties on the fitted parameters.
+    Fits a velocity structure function (VSF) using a piecewise linear model. This function uses an MCMC sampler to get
+    an estimation of the parameter distributions.
 
     Parameters
     ----------
     data : np.ndarray
         Data from which to compute the VSF parameters. This should be the data outputted by the function
         `structure_function`.
+    fit_bounds : tuple[float, float], optional
+        x interval within which to fit the model. If omitted, the full data range is used.
+    number_of_steps : int, default=1000
+        Number of production MCMC steps, per walker. This excludes the burn-in steps.
+    number_of_walkers : int, default=32
+        Number of walkers used by the MCMC sampler.
+    burn_in : int, default=500
+        Number of burn-in steps discarded before calculating the parameter estimates.
+    symmetrize_uncertainties : bool, default=True
+        Whether to symmetrize the uncertainties of the fitted parameters. If True, the returned array contains a single
+        uncertainty value for each parameter, which is the average of the upper and lower uncertainties. If False, the
+        returned array contains two uncertainty values for each parameter, representing the upper and lower
+        uncertainties.
+    uncertainty_sigma : float, default=1.0
+        The number of standard deviations to use when calculating the uncertainties of the fitted parameters. A value of
+        1.0 corresponds to a 68% confidence interval (one-sigma), while a value of 3.0 corresponds to a 99.7% confidence
+        interval (three-sigma). This calculation assumes that the parameter distributions are Gaussian.
+    random_seed : int, default=0
+        Seed used to initialize the walkers and the MCMC sampler.
+    progress : bool, default=False
+        Whether to display emcee's progress bar.
+    return_figure : bool, default=False
+        Whether to return a log-log figure together with the fitted parameters.
 
     Returns
     -------
     np.ndarray | tuple[np.ndarray, gl.SmartFigure]
-        If `return_figure` is False, returns a two-dimensional array containing the mean and standard deviation
-        (uncertainty) of the fitted parameters. The first axis corresponds to the parameters (i.e. breakpoint, y0, m1
-        and m2 from the `piecewise_linear` function) and the second axis corresponds to the mean and standard deviation
-        (uncertainty) of each parameter.
-        If `return_figure` is True, returns a tuple containing the fitted parameters and a log-log figure of the VSF
-        as a Scatter with the fitted piecewise linear model overlaid as a Curve.
-
-        .. warning::
-            The breakpoint and y0 parameters are the coordinates of the breakpoint in log-log space, which means that
-            the actual breakpoint and y0 values in linear space are given by 10**breakpoint and 10**y0 respectively.
+        If `return_figure` is False, returns a two-dimensional array containing the maximum-posterior estimate and
+        standard deviation (uncertainty) of the fitted parameters. The first axis corresponds to the parameters (i.e.
+        breakpoint, y0, m1 and m2 from the `piecewise_linear` function) and the second axis corresponds to the value
+        and uncertainty (one-sigma) of each parameter. If `symmetrize_uncertainties` is False, the second axis has a
+        length of 3, with the first element being the estimate and the two others the lower and upper uncertainties.
+        Note that the breakpoint and y0 parameters are in linear space, while m1 and m2 are in log space.
+        If `return_figure` is True, returns a tuple containing the fitted parameters and a log-log figure of the VSF as
+        a Scatter with the fitted piecewise linear model overlaid as a Curve.
     """
-    m = (fit_bounds[0] < data[:, 0]) & (data[:, 0] < fit_bounds[1])  # generate the fit mask
+    if data.ndim != 2 or data.shape[1] < 3:
+        raise ValueError("data must be a two-dimensional array with at least three columns")
+    if number_of_steps <= 0 or burn_in < 0:
+        raise ValueError("number_of_steps must be positive and burn_in must be non-negative")
+    if number_of_walkers < 8:
+        raise ValueError("number_of_walkers must be at least 8 for this four-parameter model")
 
-    # Monte-Carlo estimation of the uncertainties on the parameters
+    if fit_bounds is None:
+        fit_bounds = (np.min(data[:, 0]), np.max(data[:, 0]))
+    if fit_bounds[0] >= fit_bounds[1]:
+        raise ValueError("fit_bounds must be in increasing order")
+
+    m = (fit_bounds[0] < data[:, 0]) & (data[:, 0] < fit_bounds[1])
+    if np.sum(m) < 4:
+        raise ValueError("fit_bounds must contain at least four data points")
+    if np.any(~np.isfinite(data[m, :3])) or np.any(data[m, :3] <= 0):
+        raise ValueError("fitted distances, VSF values, and uncertainties must be finite and positive")
+
     x_data = np.log10(data[m, 0])
-    y_data = np.log10(np.random.normal(loc=data[m, 1], scale=data[m, 2], size=(number_of_iterations, np.sum(m))))
-    parameters = []
-    for y_data_i in y_data:
-        parameters.append(curve_fit(
-            piecewise_linear,
-            x_data,
-            y_data_i,
-            p0=[0.7, 1.4, 0.9, 0.6],
-            maxfev=int(1e6)
-        )[0])
+    y_data = np.log10(data[m, 1])
+    y_uncertainty = data[m, 2] / (data[m, 1] * np.log(10))  # uncertainty propagation for y_data = log10(y)
 
-    mean_parameters = np.mean(parameters, axis=0)
-    # Do a final fit with the mean parameters as initial guess to get a more robust estimate of the parameters
-    mean_parameters = curve_fit(
-        piecewise_linear,
-        x_data,
-        np.log10(data[m, 1]),
-        p0=mean_parameters,
-        maxfev=int(1e9)
-    )[0]
-    std_parameters = np.std(parameters, axis=0)
-    stacked_parameters = np.column_stack([mean_parameters, std_parameters])
+    x_range = x_data.max() - x_data.min()
+    y_range = y_data.max() - y_data.min()
+    parameter_bounds = np.array([
+        [x_data.min() + 0.05 * x_range, x_data.max() - 0.05 * x_range],
+        [y_data.min() + 0.05 * y_range, y_data.max() - 0.05 * y_range],
+        [0, 2],
+        [0, 2],
+    ])
+
+    def negative_log_likelihood(parameters: np.ndarray) -> float:
+        residuals = (y_data - piecewise_linear(x_data, *parameters)) / y_uncertainty
+        return 0.5 * np.sum(residuals**2 + np.log(2 * np.pi * y_uncertainty**2))  # based on gaussian prob. density
+
+    def log_probability(parameters: np.ndarray) -> float:
+        if np.any(parameters < parameter_bounds[:, 0]) or np.any(parameters > parameter_bounds[:, 1]):
+            return -np.inf
+        else:
+            return -negative_log_likelihood(parameters)
+
+    optimization_result = differential_evolution(
+        negative_log_likelihood,
+        bounds=parameter_bounds,
+        seed=random_seed,
+        polish=True,
+    )
+    initial_parameters = optimization_result.x
+
+    rng = np.random.default_rng(random_seed)
+    initial_state = initial_parameters + 1e-1 * rng.normal(
+        size=(number_of_walkers, parameter_bounds.shape[0]),
+    )
+    sampler = emcee.EnsembleSampler(number_of_walkers, parameter_bounds.shape[0], log_probability)
+    if random_seed is not None:
+        sampler.random_state = np.random.RandomState(random_seed).get_state()
+    sampler.run_mcmc(initial_state, burn_in + number_of_steps, progress=progress)
+    samples = sampler.get_chain(discard=burn_in, flat=True)
+
+    # Convert breakpoint coordinates to linear space
+    physical_samples = samples.copy()
+    physical_samples[:, 0] = 10 ** samples[:, 0]  # breakpoint
+    physical_samples[:, 1] = 10 ** samples[:, 1]  # y0
+    lower, median, upper = np.percentile(physical_samples, [16, 50, 84], axis=0)  # one sigma confidence interval
+    stacked_parameters = np.column_stack([median, upper - median, median - lower])
+    stacked_parameters[:, 1:] *= uncertainty_sigma
+    if symmetrize_uncertainties:
+        stacked_parameters[:, 1] = 0.5 * (stacked_parameters[:, 1] + stacked_parameters[:, 2])
+        stacked_parameters = stacked_parameters[:, :2]
 
     if return_figure:
         scatter = gl.Scatter(
@@ -223,8 +294,8 @@ def fit_vsf_piecewise(
             errorbars_line_width=0.25,
         )
 
-        x_predict = np.linspace(x_data[0], x_data[-1], num=1000)
-        y_predict = piecewise_linear(x_predict, *mean_parameters)
+        x_predict = np.linspace(x_data.min(), x_data.max(), num=1000)
+        y_predict = piecewise_linear(x_predict, *np.median(samples, axis=0))
         prediction_curve = gl.Curve(
             10**x_predict,
             10**y_predict,
