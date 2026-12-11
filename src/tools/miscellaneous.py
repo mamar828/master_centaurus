@@ -1,6 +1,8 @@
 import numpy as np
 import os
 import warnings
+import math
+from decimal import Decimal, ROUND_HALF_UP
 from contextlib import redirect_stdout
 from pdf2image import convert_from_path
 
@@ -70,17 +72,31 @@ def format_uncertainty(value: float, uncertainty: float, significant_figures: in
     """
     if uncertainty == 0:
         return f"{value} ± 0"
+    if uncertainty < 0:
+        raise ValueError("Uncertainty must be non-negative.")
+    if significant_figures < 1:
+        raise ValueError("Significant figures must be at least 1.")
 
-    # Determine the order of magnitude of the uncertainty
-    order_of_magnitude = int(np.floor(np.log10(abs(uncertainty))))
-    # Round the uncertainty to the specified number of significant figures
-    rounded_uncertainty = round(uncertainty, -order_of_magnitude + (significant_figures - 1))
-    # Round the value to match the decimal place of the uncertainty
-    rounded_value = round(value, -order_of_magnitude + (significant_figures - 1))
+    # Convert to Decimal via string to avoid binary floating-point artifacts
+    d_val = Decimal(str(value))
+    d_err = Decimal(str(uncertainty))
 
-    if rounded_value % 1 == 0:
-        rounded_value = int(rounded_value)
-    if rounded_uncertainty % 1 == 0:
-        rounded_uncertainty = int(rounded_uncertainty)
+    # Find the magnitude of the most significant digit of the uncertainty
+    # Example: 0.0456 -> floor(log10(0.0456)) = -2
+    magnitude = math.floor(math.log10(abs(uncertainty)))
 
-    return f"{rounded_value} ± {rounded_uncertainty}"
+    # Calculate the decimal place to round to
+    # Example: significant_figures=2, magnitude=-2 -> round to 10^(-2 - 2 + 1) = 10^-3
+    decimal_places = -(magnitude - significant_figures + 1)
+    quantizer = Decimal(f"1e{-decimal_places}")
+
+    # Round both uncertainty and value to the exact same decimal place
+    rounded_err = d_err.quantize(quantizer, rounding=ROUND_HALF_UP)
+    rounded_val = d_val.quantize(quantizer, rounding=ROUND_HALF_UP)
+
+    # Use fixed-point formatting if decimal_places >= 0, otherwise format as integer
+    if decimal_places > 0:
+        fmt = f"{{:.{decimal_places}f}}"
+        return f"{fmt.format(rounded_val)} ± {fmt.format(rounded_err)}"
+    else:
+        return f"{int(rounded_val)} ± {int(rounded_err)}"

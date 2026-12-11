@@ -15,7 +15,7 @@ from src.hdu.header import Header
 from src.coordinates.celestial_coords import RA, DEC
 
 
-def get_smoothed_image(image: np.ndarray, gaussian_kernel_stddev: float) -> np.ndarray:
+def get_smoothed_image(image: np.ndarray, gaussian_kernel_stddev: float, inpaint: bool=False) -> np.ndarray:
     """
     Gives a smoothed version of the input image using a Gaussian kernel of the specified standard deviation. inf values
     in the image will be interpolated using inpainting with a radius of 1 pixel.
@@ -26,6 +26,9 @@ def get_smoothed_image(image: np.ndarray, gaussian_kernel_stddev: float) -> np.n
         2D array representing the image data to smooth.
     gaussian_kernel_stddev : float
         Standard deviation for the Gaussian kernel used in smoothing.
+    inpaint : bool, default=False
+        If True, applies inpainting to replace NaN values in the smoothed image. This can be useful to plot pretty
+        smoothed contours.
 
     Returns
     -------
@@ -35,19 +38,23 @@ def get_smoothed_image(image: np.ndarray, gaussian_kernel_stddev: float) -> np.n
     # Detect and replace inf values with NaN for convolution
     inf_mask = np.isinf(image)
     image_copy = np.where(inf_mask, np.nan, image)
-    smoothed_image = convolve(
-        image_copy,
-        Gaussian2DKernel(gaussian_kernel_stddev),
-        boundary="extend",
-        preserve_nan=True,
-    )
-    # Interpolate NaNs using inpainting
-    smoothed_image = cv2.inpaint(
-        smoothed_image.astype(np.float32),
-        inf_mask.astype(np.uint8),
-        inpaintRadius=1,
-        flags=cv2.INPAINT_NS,
-    )
+    if gaussian_kernel_stddev == 0:
+        smoothed_image = image_copy
+    else:
+        smoothed_image = convolve(
+            image_copy,
+            Gaussian2DKernel(gaussian_kernel_stddev),
+            boundary="extend",
+            preserve_nan=True,
+        )
+    if inpaint:
+        # Interpolate NaNs using inpainting
+        smoothed_image = cv2.inpaint(
+            smoothed_image.astype(np.float32),
+            inf_mask.astype(np.uint8),
+            inpaintRadius=1,
+            flags=cv2.INPAINT_NS,
+        )
     return smoothed_image
 
 def get_smoothed_contour(image: np.ndarray, gaussian_kernel_stddev: float, **kwargs) -> gl.Contour:
@@ -323,7 +330,7 @@ def get_wcs_transformed_contours(
     target_wcs: WCS,
     levels: list[float],
     bounds_policy: Literal["ignore", "clip", "remove"] = "clip",
-    **polygon_kwargs
+    **polygon_kwargs,
 ) -> list[gl.Polygon]:
     """
     Create contours from data in its native resolution, then transform the contour coordinates from the source WCS to
